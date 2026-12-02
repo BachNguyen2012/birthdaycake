@@ -1,0 +1,1189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Birthday Cake — ASCII</title>
+  <style>
+    @font-face {
+      font-family: "Skuida";
+      src: local("Skuida"), local("SKUIDA"), url("./Skuida.ttf") format("truetype"), url("./SKUIDA.ttf") format("truetype");
+      font-weight: 400 900;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      font-family: Consolas, Menlo, "DejaVu Sans Mono", "Courier New", monospace;
+    }
+    canvas#view {
+      display: block;
+      max-width: 98vw;
+      max-height: 95vh;
+      width: auto;
+      height: auto;
+      image-rendering: auto;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="view" width="1880" height="960"></canvas>
+
+  <script>
+    (() => {
+      const TAU = Math.PI * 2;
+      const LOOP = 18.0;
+      const BUILD = 3.4;
+
+      const POOLS = ["1il!;:", "rtfjcvxz=+", "aeoun0{}[]<>", "08B$#&%Q"];
+      const CHARS = " .,:~+*^01|/\\-_#()x" + POOLS.join("");
+      const AT = Object.create(null);
+      for (let i = 0; i < CHARS.length; i++) AT[CHARS[i]] = i;
+
+      const FILL = POOLS.map((pool) => {
+        const row = new Int32Array(12);
+        for (let k = 0; k < 12; k++) row[k] = AT[pool[k % pool.length]];
+        return row;
+      });
+
+      const SPONGE = 0, CRUST = 1, CREAM = 2, FROST = 3, RED = 4, RED_HI = 5,
+            PLATE = 6, GOLD = 7, CORE = 8, FLAME = 9, GLOW = 10, WICK = 11,
+            LIT_S = 12, LIT_F = 13, HAPPY = 14, BDAY = 15,
+            FLAG_W = 22, FLAG_B = 23;
+      const DOTS = [16, 17, 18, 19, 20, 21];
+
+      const COLORS_RGB = [
+        [236, 160, 52], [150, 84, 36], [255, 250, 238], [255, 246, 232],
+        [240, 50, 70], [255, 140, 150], [232, 222, 206], [228, 176, 84],
+        [255, 250, 228], [255, 158, 52], [255, 184, 96], [90, 70, 60],
+        [255, 184, 72], [255, 226, 168], [255, 212, 138], [255, 176, 204],
+        [255, 96, 160], [70, 160, 255], [60, 200, 110], [255, 214, 50],
+        [255, 128, 40], [245, 245, 255],
+        [245, 249, 255], // 22: Flag White
+        [35, 125, 255]   // 23: Flag Blue
+      ];
+
+      const CW = 9, CH = 14, FONT_PX = 15;
+      const W = 1880, H = 960;
+      const COLS = (W / CW) | 0, ROWS = (H / CH) | 0;
+      const CAKE_W = 1080;
+      const CAKE_COLS = (CAKE_W / CW) | 0;
+      const CAKE_COL_OFFSET = COLS - CAKE_COLS;
+      const ASPECT = (CAKE_COLS * CW) / (ROWS * CH);
+      const TRAIL = 0.4;
+      const F = 2.9;
+      const N_CELLS = ROWS * COLS;
+
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0;
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function makeRng(seed) {
+        const rand = mulberry32(seed);
+        let spare = null;
+        return {
+          uniform(a = 0, b = 1, n = null) {
+            if (n === null) return a + (b - a) * rand();
+            const out = new Float64Array(n);
+            for (let i = 0; i < n; i++) out[i] = a + (b - a) * rand();
+            return out;
+          },
+          normal(n = 1) {
+            const out = new Float64Array(n);
+            for (let i = 0; i < n; i++) {
+              if (spare !== null) {
+                out[i] = spare;
+                spare = null;
+              } else {
+                let u = 0, v = 0, s = 0;
+                do {
+                  u = rand() * 2 - 1;
+                  v = rand() * 2 - 1;
+                  s = u * u + v * v;
+                } while (s >= 1 || s === 0);
+                const mul = Math.sqrt(-2 * Math.log(s) / s);
+                out[i] = u * mul;
+                spare = v * mul;
+              }
+            }
+            return n === 1 ? out[0] : out;
+          },
+          choice(arr) {
+            return arr[(rand() * arr.length) | 0];
+          }
+        };
+      }
+
+      function clamp(x, lo, hi) {
+        return x < lo ? lo : x > hi ? hi : x;
+      }
+
+      function smooth(x) {
+        x = clamp(x, 0, 1);
+        return x * x * (3 - 2 * x);
+      }
+
+      function pop(p) {
+        const c1 = 1.70158;
+        const q = p - 1;
+        return 1 + (c1 + 1) * q * q * q + c1 * q * q;
+      }
+
+      // Camera setup
+      const eye = [1.0, 2.6, 7.0];
+      const target = [1.0, 1.45, 0.0];
+      let fx = target[0] - eye[0], fy = target[1] - eye[1], fz = target[2] - eye[2];
+      const flen = Math.hypot(fx, fy, fz);
+      fx /= flen; fy /= flen; fz /= flen;
+
+      let rx = -fz, ry = 0, rz = fx;
+      const rlen = Math.hypot(rx, ry, rz);
+      rx /= rlen; ry /= rlen; rz /= rlen;
+
+      const ux = ry * fz - rz * fy;
+      const uy = rz * fx - rx * fz;
+      const uz = rx * fy - ry * fx;
+
+      const VIEW_DIR = [-fx, -fy, -fz];
+
+      function projectPoint(px, py, pz) {
+        const dx = px - eye[0], dy = py - eye[1], dz = pz - eye[2];
+        const camX = dx * rx + dy * ry + dz * rz;
+        const camY = dx * ux + dy * uy + dz * uz;
+        const camZ = dx * fx + dy * fy + dz * fz;
+        const col = CAKE_COL_OFFSET + (((0.5 + (camX / camZ) * F * 0.5) * CAKE_COLS) | 0);
+        const row = ((0.5 - (camY / camZ) * F * 0.5 * ASPECT) * ROWS) | 0;
+        return [row, col];
+      }
+
+      // Cake geometry
+      const R = 1.6, FT = 0.08, TOP = 0.98;
+      const A0 = (-28 * Math.PI) / 180;
+      const A1 = (30 * Math.PI) / 180;
+      const CANDLE_X = 0.62 * R;
+      const CANDLE_Z = 0.0;
+      const CENTER_X = 1.0;
+
+      function frostingHeight(x, z) {
+        const r = Math.hypot(x, z);
+        const a = Math.atan2(-z, x);
+        const edge = 0.15 * Math.exp(-Math.pow((r - 1.3) / 0.26, 2)) * (0.55 + 0.45 * Math.sin(a * 22 - r * 14));
+        const d = Math.hypot(x - CANDLE_X, z - CANDLE_Z);
+        const swirl = 0.2 * Math.exp(-Math.pow(d / 0.34, 2)) * (0.6 + 0.4 * Math.sin(Math.atan2(z, x - CANDLE_X) * 3 + d * 30));
+        return TOP + 0.04 + edge + swirl;
+      }
+
+      const CANDLE_BASE = frostingHeight(CANDLE_X, CANDLE_Z) - 0.05;
+      const WICK_TOP = CANDLE_BASE + 0.69;
+
+      function buildCake() {
+        const rng = makeRng(7);
+        const P = [], N = [], T = [], K = [], order = [], fly = [];
+
+        function pushPt(px, py, pz, nx, ny, nz, t, k, fvx, fvy, fvz) {
+          P.push(px, py, pz);
+          N.push(nx, ny, nz);
+          T.push(t);
+          K.push(k);
+          order.push((py + 0.12) / 2.3 + rng.uniform(0, 0.1));
+          fly.push(fvx, fvy, fvz);
+        }
+
+        function addBatch(pts, nrms, tArr, kArr) {
+          const count = tArr.length;
+          for (let i = 0; i < count; i++) {
+            const hasFly = rng.uniform() < 1 / 30;
+            const fvx = hasFly ? rng.normal() * 2.2 : 0;
+            const fvy = hasFly ? rng.normal() * 2.2 : 0;
+            const fvz = hasFly ? rng.normal() * 2.2 : 0;
+            pushPt(
+              pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2],
+              nrms[i * 3], nrms[i * 3 + 1], nrms[i * 3 + 2],
+              tArr[i], kArr[i], fvx, fvy, fvz
+            );
+          }
+        }
+
+        // Cut faces
+        for (const [a, side] of [[A0, 1], [A1, -1]]) {
+          const n = 9000;
+          const rArr = rng.uniform(0, R + FT, n);
+          const yArr = rng.uniform(0, TOP, n);
+          const pts = new Float64Array(n * 3);
+          const nrms = new Float64Array(n * 3);
+          const tArr = new Int32Array(n);
+          const kArr = new Int32Array(n);
+          const nx = side * Math.sin(a);
+          const nz = side * Math.cos(a);
+          const rxA = Math.cos(a), rzA = -Math.sin(a);
+
+          for (let i = 0; i < n; i++) {
+            const r = rArr[i], y = yArr[i];
+            pts[i * 3] = r * rxA;
+            pts[i * 3 + 1] = y;
+            pts[i * 3 + 2] = r * rzA;
+            nrms[i * 3] = nx; nrms[i * 3 + 1] = 0; nrms[i * 3 + 2] = nz;
+
+            const crust = (y < 0.05) || (y > 0.37 && y < 0.42) || (y > 0.56 && y < 0.6) || (y > 0.9 && y < 0.95);
+            const cream = y > 0.42 && y < 0.56;
+            const frost = y >= 0.950222 || r > R;
+            if (frost) { tArr[i] = FROST; kArr[i] = 3; }
+            else if (cream) { tArr[i] = CREAM; kArr[i] = 2; }
+            else if (crust) { tArr[i] = CRUST; kArr[i] = 1; }
+            else { tArr[i] = SPONGE; kArr[i] = 1; }
+          }
+          addBatch(pts, nrms, tArr, kArr);
+        }
+
+        // Outer side
+        {
+          const n = 9000;
+          const aArr = rng.uniform(A0, A1, n);
+          const yArr = rng.uniform(0, TOP + 0.040222, n);
+          const pts = new Float64Array(n * 3);
+          const nrms = new Float64Array(n * 3);
+          const tArr = new Int32Array(n).fill(FROST);
+          const kArr = new Int32Array(n).fill(3);
+
+          for (let i = 0; i < n; i++) {
+            const a = aArr[i], y = yArr[i];
+            const rad = R + FT + 0.025 * Math.sin(a * 40 + y * 9);
+            const dx = Math.cos(a), dz = -Math.sin(a);
+            pts[i * 3] = rad * dx;
+            pts[i * 3 + 1] = y;
+            pts[i * 3 + 2] = rad * dz;
+            nrms[i * 3] = dx; nrms[i * 3 + 1] = 0; nrms[i * 3 + 2] = dz;
+          }
+          addBatch(pts, nrms, tArr, kArr);
+        }
+
+        // Top frosting
+        {
+          const n = 12000;
+          const uArr = rng.uniform(0, 1, n);
+          const aArr = rng.uniform(A0, A1, n);
+          const pts = new Float64Array(n * 3);
+          const nrms = new Float64Array(n * 3);
+          const tArr = new Int32Array(n).fill(FROST);
+          const kArr = new Int32Array(n).fill(3);
+          const eps = 0.01;
+
+          for (let i = 0; i < n; i++) {
+            const r = (R + FT) * Math.sqrt(uArr[i]);
+            const a = aArr[i];
+            const x = r * Math.cos(a);
+            const z = -r * Math.sin(a);
+            const y = frostingHeight(x, z);
+            let nx = -(frostingHeight(x + eps, z) - y) / eps;
+            let ny = 1.0;
+            let nz = -(frostingHeight(x, z + eps) - y) / eps;
+            const len = Math.hypot(nx, ny, nz) || 1;
+            nx /= len; ny /= len; nz /= len;
+
+            pts[i * 3] = x; pts[i * 3 + 1] = y; pts[i * 3 + 2] = z;
+            nrms[i * 3] = nx; nrms[i * 3 + 1] = ny; nrms[i * 3 + 2] = nz;
+          }
+          addBatch(pts, nrms, tArr, kArr);
+        }
+
+        // Candle & wick
+        {
+          const n = 2500;
+          const aArr = rng.uniform(0, TAU, n);
+          const yArr = rng.uniform(0, 0.620222, n);
+          const pts = new Float64Array(n * 3);
+          const nrms = new Float64Array(n * 3);
+          const tArr = new Int32Array(n);
+          const kArr = new Int32Array(n).fill(4);
+
+          for (let i = 0; i < n; i++) {
+            const a = aArr[i], y = yArr[i];
+            const rxC = Math.cos(a), rzC = Math.sin(a);
+            pts[i * 3] = CANDLE_X + 0.075 * rxC;
+            pts[i * 3 + 1] = CANDLE_BASE + y;
+            pts[i * 3 + 2] = CANDLE_Z + 0.075 * rzC;
+            nrms[i * 3] = rxC; nrms[i * 3 + 1] = 0; nrms[i * 3 + 2] = rzC;
+            tArr[i] = Math.sin(a + y * 16) > 0.45 ? RED_HI : RED;
+          }
+          addBatch(pts, nrms, tArr, kArr);
+
+          const wn = 30;
+          const wPts = new Float64Array(wn * 3);
+          const wNrms = new Float64Array(wn * 3);
+          const wT = new Int32Array(wn).fill(WICK);
+          const wK = new Int32Array(wn).fill(4);
+          for (let i = 0; i < wn; i++) {
+            const w = (i / (wn - 1)) * 0.07;
+            wPts[i * 3] = CANDLE_X;
+            wPts[i * 3 + 1] = CANDLE_BASE + 0.62 + w;
+            wPts[i * 3 + 2] = CANDLE_Z;
+            wNrms[i * 3] = 0; wNrms[i * 3 + 1] = 0; wNrms[i * 3 + 2] = 1.0;
+          }
+          addBatch(wPts, wNrms, wT, wK);
+        }
+
+        // Plate & scalloped gold rim
+        {
+          const n = 9000, rp = 1.3;
+          const aArr = rng.uniform(0, TAU, n);
+          const uArr = rng.uniform(0, 1, n);
+          const pts = new Float64Array(n * 3);
+          const nrms = new Float64Array(n * 3);
+          const tArr = new Int32Array(n);
+          const kArr = new Int32Array(n).fill(0);
+
+          for (let i = 0; i < n; i++) {
+            const a = aArr[i], u = Math.sqrt(uArr[i]);
+            const rim = rp + 0.06 * Math.sin(a * 12);
+            const r = u * rim;
+            pts[i * 3] = 1.0 + r * Math.cos(a);
+            pts[i * 3 + 1] = -0.02 + 0.06 * Math.pow(u, 4);
+            pts[i * 3 + 2] = r * Math.sin(a);
+            nrms[i * 3] = 0; nrms[i * 3 + 1] = 1.0; nrms[i * 3 + 2] = 0;
+            tArr[i] = u > 0.93 ? GOLD : PLATE;
+          }
+          addBatch(pts, nrms, tArr, kArr);
+
+          const rn = 3000;
+          const ra = rng.uniform(0, TAU, rn);
+          const ry = rng.uniform(-0.1, 0.04, rn);
+          const rPts = new Float64Array(rn * 3);
+          const rNrms = new Float64Array(rn * 3);
+          const rT = new Int32Array(rn).fill(GOLD);
+          const rK = new Int32Array(rn).fill(0);
+          for (let i = 0; i < rn; i++) {
+            const a = ra[i], y = ry[i];
+            const rim = rp + 0.06 * Math.sin(a * 12);
+            const ca = Math.cos(a), sa = Math.sin(a);
+            rPts[i * 3] = 1.0 + rim * ca;
+            rPts[i * 3 + 1] = y;
+            rPts[i * 3 + 2] = rim * sa;
+            rNrms[i * 3] = ca; rNrms[i * 3 + 1] = 0; rNrms[i * 3 + 2] = sa;
+          }
+          addBatch(rPts, rNrms, rT, rK);
+        }
+
+        // Sprinkles
+        for (let i = 0; i < 110; i++) {
+          let cx, cy, cz;
+          if (i < 90) {
+            const r = rng.uniform(0.25, R);
+            const a = rng.uniform(A0 + 0.05, A1 - 0.05);
+            cx = r * Math.cos(a);
+            cz = -r * Math.sin(a);
+            if (Math.hypot(cx - CANDLE_X, cz - CANDLE_Z) < 0.12) continue;
+            cy = frostingHeight(cx, cz) + 0.02;
+          } else {
+            const a = rng.uniform(1.2, 4.6);
+            const r = rng.uniform(0.95, 1.2);
+            cx = 1.0 + r * Math.cos(a);
+            cy = 0.0;
+            cz = r * Math.sin(a);
+          }
+          let dx = rng.normal();
+          let dy = rng.normal() * 0.3;
+          let dz = rng.normal();
+          const dlen = Math.hypot(dx, dy, dz) || 1;
+          dx /= dlen; dy /= dlen; dz /= dlen;
+          const col = rng.choice(DOTS);
+          const sPts = new Float64Array(10 * 3);
+          const sNrms = new Float64Array(10 * 3);
+          const sT = new Int32Array(10).fill(col);
+          const sK = new Int32Array(10).fill(5);
+          for (let j = 0; j < 10; j++) {
+            const s = -0.06 + (0.12 * j) / 9;
+            sPts[j * 3] = cx + s * dx;
+            sPts[j * 3 + 1] = cy + s * dy;
+            sPts[j * 3 + 2] = cz + s * dz;
+            sNrms[j * 3] = 0; sNrms[j * 3 + 1] = 1.0; sNrms[j * 3 + 2] = 0;
+          }
+          addBatch(sPts, sNrms, sT, sK);
+        }
+
+        const count = T.length;
+        const grainRng = makeRng(5);
+        const grain = new Float64Array(count);
+        for (let i = 0; i < count; i++) {
+          const t = T[i];
+          grain[i] = (t === SPONGE || t === CRUST) ? grainRng.uniform(0.6, 1.0) : 1.0;
+        }
+
+        return {
+          count,
+          P0: new Float64Array(P),
+          N0: new Float64Array(N),
+          T0: new Int32Array(T),
+          K0: new Int32Array(K),
+          ORDER: new Float64Array(order),
+          FLY: new Float64Array(fly),
+          GRAIN: grain
+        };
+      }
+
+      const cakeData = buildCake();
+
+      // Flame particles
+      const flameRng = makeRng(3);
+      const FLAME_N = 900;
+      const fU = flameRng.uniform(-1, 1, FLAME_N);
+      const fV = flameRng.uniform(0, 1, FLAME_N);
+      const fWidth = new Float64Array(FLAME_N);
+      const fCore = new Uint8Array(FLAME_N);
+      for (let i = 0; i < FLAME_N; i++) {
+        const u = fU[i], v = fV[i];
+        fWidth[i] = 0.15 * Math.sin(Math.PI * Math.pow(v, 0.75)) * (1 - 0.35 * v);
+        fCore[i] = (Math.abs(u) < 0.5 && v < 0.62) ? 1 : 0;
+      }
+
+      function flicker(t) {
+        return 0.82 + 0.1 * Math.sin(t * 13) + 0.06 * Math.sin(t * 29 + 1) + 0.04 * Math.sin(t * 47 + 2);
+      }
+
+      // Word coverage cache (for HAPPY BIRTHDAY on the right)
+      const textCache = new Map();
+      const scratchCanvas = document.createElement("canvas");
+      const scratchCtx = scratchCanvas.getContext("2d", { willReadFrequently: true });
+
+      function getWordCoverage(text, scale, cyRow) {
+        const key = `${text}|${scale.toFixed(2)}|${cyRow.toFixed(1)}`;
+        if (textCache.has(key)) return textCache.get(key);
+
+        const cw = CAKE_COLS * 9;
+        const ch = ROWS * 14;
+        scratchCanvas.width = cw;
+        scratchCanvas.height = ch;
+        scratchCtx.clearRect(0, 0, cw, ch);
+        scratchCtx.fillStyle = "#fff";
+        scratchCtx.textAlign = "center";
+        scratchCtx.textBaseline = "middle";
+        scratchCtx.font = `900 ${Math.round(136 * scale)}px "Arial Black", Impact, "DejaVu Sans", sans-serif`;
+        scratchCtx.fillText(text, cw * 0.5, cyRow * 14);
+
+        const img = scratchCtx.getImageData(0, 0, cw, ch).data;
+        const cov = new Float32Array(ROWS * CAKE_COLS);
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < CAKE_COLS; c++) {
+            let sum = 0;
+            const y0 = r * 14, x0 = c * 9;
+            for (let dy = 0; dy < 14; dy++) {
+              const rowOff = (y0 + dy) * cw * 4;
+              for (let dx = 0; dx < 9; dx++) {
+                sum += img[rowOff + (x0 + dx) * 4];
+              }
+            }
+            cov[r * CAKE_COLS + c] = sum / (14 * 9 * 255);
+          }
+        }
+        textCache.set(key, cov);
+        return cov;
+      }
+
+      // Prebuild crisp Israeli flag mask (stripes + Star of David)
+      const FLAG_TEX_W = 400;
+      const FLAG_TEX_H = 280;
+      const flagTexCanvas = document.createElement("canvas");
+      flagTexCanvas.width = FLAG_TEX_W;
+      flagTexCanvas.height = FLAG_TEX_H;
+      const fCtx = flagTexCanvas.getContext("2d");
+
+      fCtx.fillStyle = "#ffffff";
+      fCtx.fillRect(0, 0, FLAG_TEX_W, FLAG_TEX_H);
+
+      fCtx.fillStyle = "#0038b8";
+      const stripeTop = Math.round(FLAG_TEX_H * (15 / 160));
+      const stripeH = Math.round(FLAG_TEX_H * (25 / 160));
+      fCtx.fillRect(0, stripeTop, FLAG_TEX_W, stripeH);
+      fCtx.fillRect(0, FLAG_TEX_H - stripeTop - stripeH, FLAG_TEX_W, stripeH);
+
+      const fcx = FLAG_TEX_W * 0.5;
+      const fcy = FLAG_TEX_H * 0.5;
+      const starR = FLAG_TEX_H * (35 / 160);
+      fCtx.strokeStyle = "#0038b8";
+      fCtx.lineWidth = Math.max(6, FLAG_TEX_H * (6.5 / 160));
+      fCtx.lineJoin = "miter";
+
+      for (const dir of [-1, 1]) {
+        fCtx.beginPath();
+        for (let k = 0; k < 3; k++) {
+          const ang = (dir === -1 ? -Math.PI / 2 : Math.PI / 2) + (k * TAU) / 3;
+          const px = fcx + starR * Math.cos(ang);
+          const py = fcy + starR * Math.sin(ang);
+          if (k === 0) fCtx.moveTo(px, py);
+          else fCtx.lineTo(px, py);
+        }
+        fCtx.closePath();
+        fCtx.stroke();
+      }
+
+      const flagImgData = fCtx.getImageData(0, 0, FLAG_TEX_W, FLAG_TEX_H).data;
+      const flagBlueMask = new Uint8Array(FLAG_TEX_W * FLAG_TEX_H);
+      for (let i = 0; i < FLAG_TEX_W * FLAG_TEX_H; i++) {
+        flagBlueMask[i] = flagImgData[i * 4] < 128 ? 1 : 0;
+      }
+
+      // Precomputed per-cell hash
+      const cellHash = new Int32Array(N_CELLS);
+      const cellRow = new Int32Array(N_CELLS);
+      const cellCol = new Int32Array(N_CELLS);
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const idx = r * COLS + c;
+          cellRow[idx] = r;
+          cellCol[idx] = c;
+          cellHash[idx] = (r * 7919 + c * 104729) % 9973;
+        }
+      }
+
+      function outlineChar(gx, gy) {
+        const ax = Math.abs(gx), ay = Math.abs(gy);
+        if (ax + ay === 0) return AT["+"];
+        if (ax > 2 * ay) return AT["|"];
+        if (ay > 2 * ax) return gy > 0 ? AT["_"] : AT["-"];
+        return gx * gy > 0 ? AT["/"] : AT["\\"];
+      }
+
+      // Reusable frame buffers
+      const maxPts = cakeData.count + FLAME_N;
+      const sxArr = new Float64Array(maxPts);
+      const syArr = new Float64Array(maxPts);
+      const zArr = new Float64Array(maxPts);
+      const shadeArr = new Float64Array(maxPts);
+      const tagArr = new Int32Array(maxPts);
+      const partArr = new Int32Array(maxPts);
+      const sortIdx = new Int32Array(maxPts);
+
+      const partGrid = new Int32Array(N_CELLS);
+      const depthGrid = new Float64Array(N_CELLS);
+      const lumGrid = new Float32Array(N_CELLS);
+      const tagGrid = new Int32Array(N_CELLS);
+      const charGrid = new Int32Array(N_CELLS);
+      const bodyGrid = new Uint8Array(N_CELLS);
+
+      // Light vectors
+      const kx0 = -0.5, ky0 = 0.8, kz0 = 0.6;
+      const klen = Math.hypot(kx0, ky0, kz0);
+      const kx = kx0 / klen, ky = ky0 / klen, kz = kz0 / klen;
+
+      const rxRim = 0.8, ryRim = 0.3, rzRim = -0.5;
+      const hk0x = kx + VIEW_DIR[0], hk0y = ky + VIEW_DIR[1], hk0z = kz + VIEW_DIR[2];
+      const hkLen = Math.hypot(hk0x, hk0y, hk0z) || 1;
+      const hkx = hk0x / hkLen, hky = hk0y / hkLen, hkz = hk0z / hkLen;
+
+      const hr0x = rxRim + VIEW_DIR[0], hr0y = ryRim + VIEW_DIR[1], hr0z = rzRim + VIEW_DIR[2];
+      const hrLen = Math.hypot(hr0x, hr0y, hr0z) || 1;
+      const hrx = hr0x / hrLen, hry = hr0y / hrLen, hrz = hr0z / hrLen;
+
+      const crumbChars = ["o", "0", "a", "e", ".", ":", "o", "0"].map((ch) => AT[ch]);
+      const atSlash = AT["/"], atPipe = AT["|"], atBack = AT["\\"],
+            atDash = AT["-"], atUnder = AT["_"], atPlus = AT["+"];
+      const atCaret = AT["^"], atTilde = AT["~"], atEq = AT["="],
+            atColon = AT[":"], atDot = AT["."], atStar = AT["*"];
+      const spinChars = ["-", "/", "|", "\\"].map((ch) => AT[ch]);
+      const spinO = AT["o"];
+
+      function drawRays(cy, cx, reach, glintTag, diag = 0.7) {
+        for (let dist = 1; dist <= reach; dist++) {
+          const fade = 1 - dist / (reach + 1);
+          const dirs = [[0, 1, atDash], [0, -1, atDash], [1, 0, atPipe], [-1, 0, atPipe]];
+          for (const [dy, dx, ch] of dirs) {
+            const yy = cy + dy * dist;
+            const xx = cx + dx * dist * 2;
+            if (yy >= 0 && yy < ROWS && xx >= 0 && xx < COLS) {
+              const i = yy * COLS + xx;
+              if (lumGrid[i] < fade) {
+                charGrid[i] = ch;
+                lumGrid[i] = fade;
+                tagGrid[i] = glintTag;
+              }
+            }
+          }
+          if (dist <= (reach >> 1)) {
+            const diags = [[1, 1, atBack], [-1, -1, atBack], [1, -1, atSlash], [-1, 1, atSlash]];
+            for (const [dy, dx, ch] of diags) {
+              const yy = cy + dy * dist;
+              const xx = cx + dx * dist;
+              if (yy >= 0 && yy < ROWS && xx >= 0 && xx < COLS) {
+                const i = yy * COLS + xx;
+                const fDiag = fade * diag;
+                if (lumGrid[i] < fDiag) {
+                  charGrid[i] = ch;
+                  lumGrid[i] = fDiag;
+                  tagGrid[i] = glintTag;
+                }
+              }
+            }
+          }
+        }
+        if (cy >= 0 && cy < ROWS && cx >= 0 && cx < COLS) {
+          const i = cy * COLS + cx;
+          charGrid[i] = atStar;
+          lumGrid[i] = 1.0;
+        }
+      }
+
+      // Render wavy Israeli flag on the left panel
+      function renderFlag(t, timeShift) {
+        const flagLeftCol = 6;
+        const flagWCols = 76;
+        const flagBaseTopRow = 14;
+        const flagHRows = 32;
+
+        for (let fc = 0; fc < flagWCols; fc++) {
+          const u = fc / (flagWCols - 1);
+          const wavePhase = u * 7.5 - t * 4.5;
+          const amp = 3.2 * Math.pow(u, 0.8);
+          const yOffset = Math.sin(wavePhase) * amp;
+          const slope = Math.cos(wavePhase) * 7.5 * amp / flagWCols;
+          const clothShade = clamp(0.82 + 0.24 * Math.cos(wavePhase) * Math.pow(u, 0.55), 0.45, 1.15);
+
+          const col = flagLeftCol + fc;
+          if (col < 0 || col >= COLS) continue;
+
+          for (let fr = 0; fr < flagHRows; fr++) {
+            const v = fr / (flagHRows - 1);
+            const row = Math.round(flagBaseTopRow + fr + yOffset);
+            if (row < 0 || row >= ROWS) continue;
+
+            const cell = row * COLS + col;
+            const h = cellHash[cell];
+
+            const tx = Math.min(FLAG_TEX_W - 1, (u * FLAG_TEX_W) | 0);
+            const ty = Math.min(FLAG_TEX_H - 1, (v * FLAG_TEX_H) | 0);
+            const isBlue = flagBlueMask[ty * FLAG_TEX_W + tx] === 1;
+
+            const isBorderTop = fr === 0;
+            const isBorderBot = fr === flagHRows - 1;
+            const isPole = fc === 0;
+            const isFlyEdge = fc === flagWCols - 1;
+
+            let ch;
+            if (isPole) {
+              ch = atPipe;
+            } else if (isBorderTop || isBorderBot) {
+              if (slope > 0.14) ch = atBack;
+              else if (slope < -0.14) ch = atSlash;
+              else ch = isBorderTop ? atDash : atUnder;
+            } else if (isFlyEdge) {
+              ch = slope > 0.1 ? atBack : (slope < -0.1 ? atSlash : atPipe);
+            } else {
+              const level = clamp((clothShade * 3.2) | 0, 0, 3);
+              ch = FILL[level][(h + timeShift + (h % 11)) % 12];
+            }
+
+            charGrid[cell] = ch;
+            lumGrid[cell] = clamp(clothShade, 0, 1);
+            tagGrid[cell] = isBlue ? FLAG_B : FLAG_W;
+          }
+        }
+      }
+
+      function computeFrame(t) {
+        const turn = 0.95 + 0.08 * Math.sin(t * 0.5);
+        const cosT = Math.cos(turn), sinT = Math.sin(turn);
+        const head = ((t - 0.2) / (BUILD - 0.2)) * 1.25;
+        const on = smooth((t - 4.4) / 0.8);
+        const f = flicker(t);
+
+        const tipLocalX = CANDLE_X - CENTER_X;
+        const tipLocalY = WICK_TOP;
+        const tipLocalZ = CANDLE_Z;
+        const tipX = cosT * tipLocalX + sinT * tipLocalZ + CENTER_X;
+        const tipY = tipLocalY;
+        const tipZ = -sinT * tipLocalX + cosT * tipLocalZ;
+
+        const lightX = tipX + 0.03 * Math.sin(t * 2.3);
+        const lightY = tipY + 0.18;
+        const lightZ = tipZ + 0.05;
+
+        const { count: n0, P0, N0, T0, K0, ORDER, FLY, GRAIN } = cakeData;
+        let activeCount = 0;
+
+        for (let i = 0; i < n0; i++) {
+          const rev = smooth((head - ORDER[i]) / 0.12);
+          if (rev <= 0.01) continue;
+
+          const invRev = 1 - rev;
+          const lx = P0[i * 3] - CENTER_X;
+          const ly = P0[i * 3 + 1];
+          const lz = P0[i * 3 + 2];
+
+          const px = cosT * lx + sinT * lz + CENTER_X + invRev * FLY[i * 3];
+          const py = ly + invRev * FLY[i * 3 + 1];
+          const pz = -sinT * lx + cosT * lz + invRev * FLY[i * 3 + 2];
+
+          const nlx = N0[i * 3], nly = N0[i * 3 + 1], nlz = N0[i * 3 + 2];
+          const nx = cosT * nlx + sinT * nlz;
+          const ny = nly;
+          const nz = -sinT * nlx + cosT * nlz;
+
+          const diff = clamp(nx * kx + ny * ky + nz * kz, 0, 1);
+          const specK = Math.pow(clamp(nx * hkx + ny * hky + nz * hkz, 0, 1), 24);
+          const specR = Math.pow(clamp(nx * hrx + ny * hry + nz * hrz, 0, 1), 18);
+          const spec = specK + 0.7 * specR;
+
+          const ldx = lightX - px, ldy = lightY - py, ldz = lightZ - pz;
+          const dist = Math.hypot(ldx, ldy, ldz) || 1e-6;
+          const nDotL = clamp((nx * ldx + ny * ldy + nz * ldz) / dist, 0, 1);
+          const glow = on * f * (0.3 + 0.7 * nDotL) * Math.exp(-Math.pow(dist / 1.6, 2)) * 1.3;
+
+          const kVal = K0[i];
+          const shade = (0.3 + 0.45 * diff + 0.12 * spec + 0.45 * glow) * rev * GRAIN[i] * (kVal === 0 ? 0.6 : 1.0);
+
+          let tagVal = T0[i];
+          if (glow > 0.3) {
+            if (tagVal === SPONGE || tagVal === CRUST) tagVal = LIT_S;
+            else if (tagVal === FROST) tagVal = LIT_F;
+          }
+
+          const dx = px - eye[0], dy = py - eye[1], dz = pz - eye[2];
+          const camX = dx * rx + dy * ry + dz * rz;
+          const camY = dx * ux + dy * uy + dz * uz;
+          const camZ = dx * fx + dy * fy + dz * fz;
+          const zz = camZ > 0.2 ? camZ : 0.2;
+
+          sxArr[activeCount] = CAKE_COL_OFFSET + (0.5 + (camX / zz) * F * 0.5) * CAKE_COLS;
+          syArr[activeCount] = (0.5 - (camY / zz) * F * 0.5 * ASPECT) * ROWS;
+          zArr[activeCount] = camZ;
+          shadeArr[activeCount] = shade;
+          tagArr[activeCount] = tagVal;
+          partArr[activeCount] = kVal;
+          activeCount++;
+        }
+
+        const grow = smooth((t - 4.3) / 0.7);
+        if (grow > 0) {
+          const lean = 0.05 * Math.sin(t * 2.3) + 0.02 * Math.sin(t * 7);
+          const hgt = 0.6 * f * grow;
+          const gScale = 0.6 + 0.4 * grow;
+          for (let i = 0; i < FLAME_N; i++) {
+            const u = fU[i], v = fV[i];
+            const px = tipX + u * fWidth[i] * grow + lean * v * v;
+            const py = tipY + (v - 0.12) * hgt;
+            const pz = tipZ + 0.05;
+
+            const dx = px - eye[0], dy = py - eye[1], dz = pz - eye[2];
+            const camX = dx * rx + dy * ry + dz * rz;
+            const camY = dx * ux + dy * uy + dz * uz;
+            const camZ = dx * fx + dy * fy + dz * fz;
+            const zz = camZ > 0.2 ? camZ : 0.2;
+
+            sxArr[activeCount] = CAKE_COL_OFFSET + (0.5 + (camX / zz) * F * 0.5) * CAKE_COLS;
+            syArr[activeCount] = (0.5 - (camY / zz) * F * 0.5 * ASPECT) * ROWS;
+            zArr[activeCount] = camZ;
+            shadeArr[activeCount] = (fCore[i] ? 1.0 : 0.82) * gScale;
+            tagArr[activeCount] = fCore[i] ? CORE : FLAME;
+            partArr[activeCount] = 6;
+            activeCount++;
+          }
+        }
+
+        for (let i = 0; i < activeCount; i++) sortIdx[i] = i;
+        const idxSlice = sortIdx.subarray(0, activeCount);
+        idxSlice.sort((a, b) => zArr[b] - zArr[a]);
+
+        partGrid.fill(-1);
+        depthGrid.fill(99.0);
+        lumGrid.fill(0);
+        tagGrid.fill(0);
+        charGrid.fill(0);
+        bodyGrid.fill(0);
+
+        for (let k = 0; k < activeCount; k++) {
+          const i = idxSlice[k];
+          const z = zArr[i];
+          if (z <= 0.2) continue;
+          const ix = sxArr[i] | 0;
+          const iy = syArr[i] | 0;
+          if (ix >= 0 && ix < COLS && iy >= 0 && iy < ROWS) {
+            const cell = iy * COLS + ix;
+            partGrid[cell] = partArr[i];
+            depthGrid[cell] = z;
+            lumGrid[cell] = shadeArr[i];
+            tagGrid[cell] = tagArr[i];
+            bodyGrid[cell] = 1;
+          }
+        }
+
+        const timeShift = ((t * 4) | 0);
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS; c++) {
+            const cell = r * COLS + c;
+            if (!bodyGrid[cell]) continue;
+
+            const pCur = partGrid[cell];
+            const dCur = depthGrid[cell];
+            let gx = 0, gy = 0, isEdge = 0;
+
+            for (let dy = -1; dy <= 1; dy++) {
+              const nr = r + dy;
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const nc = c + dx;
+                let nb = -1, nz = 99.0;
+                if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS) {
+                  const nCell = nr * COLS + nc;
+                  nb = partGrid[nCell];
+                  nz = depthGrid[nCell];
+                }
+                const out = nb < 0 || (nb !== pCur && nz > dCur + 0.035);
+                if (out) {
+                  gx += dx;
+                  gy += dy;
+                  if (dx === 0 || dy === 0) isEdge = 1;
+                }
+              }
+            }
+
+            const h = cellHash[cell];
+            const lumRaw = lumGrid[cell];
+            const level = clamp((lumRaw * 3.2) | 0, 0, 3);
+            const fillCh = FILL[level][(h + timeShift + (h % 11)) % 12];
+
+            if (isEdge) {
+              charGrid[cell] = outlineChar(gx, gy);
+              lumGrid[cell] = Math.max(0.5, lumRaw);
+            } else {
+              charGrid[cell] = fillCh;
+              lumGrid[cell] = clamp(lumRaw, 0, 1);
+            }
+          }
+        }
+
+        const crumbShift = ((t * 2) | 0);
+        for (let i = 0; i < N_CELLS; i++) {
+          if (!bodyGrid[i]) continue;
+          const ch = charGrid[i];
+          const isOutline = ch === atSlash || ch === atPipe || ch === atBack ||
+                            ch === atDash || ch === atUnder || ch === atPlus;
+          const tg = tagGrid[i];
+
+          if (!isOutline) {
+            const h = cellHash[i];
+            if (tg === SPONGE || tg === LIT_S) {
+              charGrid[i] = crumbChars[(h + crumbShift * (h % 3 === 0 ? 1 : 0)) % 8];
+            } else if (tg === CRUST) {
+              charGrid[i] = atEq;
+            } else if (tg === CREAM) {
+              charGrid[i] = atTilde;
+              if (lumGrid[i] < 0.85) lumGrid[i] = 0.85;
+            } else if (tg === FROST || tg === LIT_F) {
+              charGrid[i] = (h % 5 === 0) ? atCaret : atTilde;
+            } else if (tg === PLATE) {
+              charGrid[i] = (h % 4 === 0) ? atColon : atDot;
+            } else if (tg === GOLD) {
+              charGrid[i] = atEq;
+            }
+          }
+
+          if (tg === PLATE) {
+            lumGrid[i] *= 0.8;
+          }
+        }
+
+        // Flame halo & sparks
+        const [cy, cx] = projectPoint(lightX, lightY, lightZ);
+        const haloTick = ((t * 9) | 0);
+        if (on > 0) {
+          const rg = (6 + 1.5 * f) * on;
+          for (let r = 0; r < ROWS; r++) {
+            const dy = r - cy;
+            for (let c = CAKE_COL_OFFSET; c < COLS; c++) {
+              const i = r * COLS + c;
+              if (charGrid[i] !== 0) continue;
+              const dx = ((c - cx) * 9) / 14;
+              const fall = 1 - Math.hypot(dy, dx) / rg;
+              if (fall > 0 && ((cellHash[i] + haloTick) % 3 !== 0)) {
+                charGrid[i] = fall < 0.4 ? atDot : (fall < 0.7 ? atColon : atPlus);
+                lumGrid[i] = 0.6 * fall * on * f;
+                tagGrid[i] = GLOW;
+              }
+            }
+          }
+        }
+
+        if (t > 4.3 && t < 5.4) {
+          const k = (t - 4.3) / 1.1;
+          for (let i = 0; i < 14; i++) {
+            const a = i * 2.4 + k * 3;
+            const sy = (cy + 2 - k * 7 * (0.6 + 0.4 * (i % 3)) + Math.sin(a) * 2) | 0;
+            const sx = (cx + Math.cos(a) * (2 + k * 9)) | 0;
+            if (sy >= 0 && sy < ROWS && sx >= CAKE_COL_OFFSET && sx < COLS) {
+              const cell = sy * COLS + sx;
+              if (charGrid[cell] === 0) {
+                charGrid[cell] = (i % 2) ? atStar : atPlus;
+                lumGrid[cell] = 1 - k;
+                tagGrid[cell] = CORE;
+              }
+            }
+          }
+        }
+
+        // Confetti
+        const confRng = makeRng(11);
+        for (let i = 0; i < 160; i++) {
+          const x0 = confRng.uniform(0, COLS);
+          const speed = confRng.uniform(4, 9);
+          const delay = confRng.uniform(0, 5);
+          const amp = confRng.uniform(1, 4);
+          const w = confRng.uniform(1, 2.5);
+          const ph = confRng.uniform(0, TAU);
+          const col = confRng.choice(DOTS);
+
+          const age = t - 6.2 - delay;
+          if (age < 0) continue;
+          const y = (((age * speed) % (ROWS + 4)) | 0) - 2;
+          const x = (x0 + amp * Math.sin(w * t + ph)) | 0;
+          if (y >= 0 && y < ROWS && x >= 0 && x < COLS) {
+            const cell = y * COLS + x;
+            if (charGrid[cell] === 0 || tagGrid[cell] === GLOW) {
+              charGrid[cell] = (i % 7) ? spinChars[(((t * w * 3 + ph) | 0) % 4 + 4) % 4] : spinO;
+              lumGrid[cell] = 0.85;
+              tagGrid[cell] = col;
+            }
+          }
+        }
+
+        // Words: HAPPY BIRTHDAY
+        const words = [["HAPPY", 8.0, 0.09, HAPPY], ["BIRTHDAY", 8.55, 0.21, BDAY]];
+        for (const [text, ts, rowFrac, tg] of words) {
+          const p = clamp((t - ts) / 0.5, 0, 1);
+          if (p <= 0) continue;
+          const cov = getWordCoverage(text, 1.55 - 0.55 * pop(p), ROWS * rowFrac);
+          const thresh = smooth(p * 1.6);
+
+          for (let r = 0; r < ROWS; r++) {
+            const rUp = (r - 1 + ROWS) % ROWS;
+            const rDn = (r + 1) % ROWS;
+            for (let c = 0; c < CAKE_COLS; c++) {
+              const cLt = (c - 1 + CAKE_COLS) % CAKE_COLS;
+              const cRt = (c + 1) % CAKE_COLS;
+              const localCell = r * CAKE_COLS + c;
+              const globalC = CAKE_COL_OFFSET + c;
+              const cell = r * COLS + globalC;
+              const h = cellHash[cell];
+              if (cov[localCell] > 0.45 && (h % 997) / 997 < thresh) {
+                const isWordEdge = cov[rUp * CAKE_COLS + c] < 0.45 ||
+                                   cov[rDn * CAKE_COLS + c] < 0.45 ||
+                                   cov[r * CAKE_COLS + cLt] < 0.45 ||
+                                   cov[r * CAKE_COLS + cRt] < 0.45;
+                const gx = -(cov[r * CAKE_COLS + cRt] - cov[r * CAKE_COLS + cLt]) * 10;
+                const gy = -(cov[rDn * CAKE_COLS + c] - cov[rUp * CAKE_COLS + c]) * 10;
+                const fillCh = FILL[3][(h + timeShift + (h % 11)) % 12];
+                charGrid[cell] = isWordEdge ? outlineChar(gx, gy) : fillCh;
+
+                const shine = 0.8 + 0.2 * Math.sin(t * 3 - globalC * 0.12);
+                lumGrid[cell] = clamp(shine * (1 + 0.5 * (1 - p)), 0, 1);
+                tagGrid[cell] = tg;
+              }
+            }
+          }
+        }
+
+        // Draw wavy ASCII flag on the left side
+        renderFlag(t, timeShift);
+
+        // Star rays on HAPPY
+        if (t > 9.6) {
+          const happyCells = [];
+          for (let i = 0; i < N_CELLS; i++) {
+            if (tagGrid[i] === HAPPY) happyCells.push(i);
+          }
+          if (happyCells.length > 0) {
+            for (let n = 0; n < 2; n++) {
+              const phase = t * 1.3 + n * 0.5;
+              const q = phase | 0;
+              const pickIdx = ((q * 7919 + n * 104729) % happyCells.length + happyCells.length) % happyCells.length;
+              const cell = happyCells[pickIdx];
+              const sy = cellRow[cell];
+              const sx = cellCol[cell];
+              const reach = (2 + 4 * Math.sin((phase % 1) * Math.PI)) | 0;
+              drawRays(sy, sx, reach, CORE);
+            }
+          }
+        }
+      }
+
+      // Render pipeline
+      const viewCanvas = document.getElementById("view");
+      const viewCtx = viewCanvas.getContext("2d");
+
+      const shapeCanvas = document.createElement("canvas");
+      shapeCanvas.width = W;
+      shapeCanvas.height = H;
+      const shapeCtx = shapeCanvas.getContext("2d");
+
+      const trailCanvas = document.createElement("canvas");
+      trailCanvas.width = W;
+      trailCanvas.height = H;
+      const trailCtx = trailCanvas.getContext("2d");
+
+      const bloom4 = document.createElement("canvas");
+      bloom4.width = (W / 4) | 0;
+      bloom4.height = (H / 4) | 0;
+      const bloom4Ctx = bloom4.getContext("2d");
+
+      const bloom8 = document.createElement("canvas");
+      bloom8.width = (W / 8) | 0;
+      bloom8.height = (H / 8) | 0;
+      const bloom8Ctx = bloom8.getContext("2d");
+
+      shapeCtx.font = `${FONT_PX}px Consolas, Menlo, "DejaVu Sans Mono", "Courier New", monospace`;
+      shapeCtx.textAlign = "center";
+      shapeCtx.textBaseline = "middle";
+
+      function resetTrail() {
+        trailCtx.fillStyle = "#000";
+        trailCtx.fillRect(0, 0, W, H);
+      }
+      resetTrail();
+
+      function drawSkuidaText(t) {
+        const textX = CAKE_COL_OFFSET * CW * 0.5;
+        const textY = ROWS * 0.84 * CH;
+        const pulse = 0.92 + 0.08 * Math.sin(t * 2.6);
+
+        shapeCtx.save();
+        shapeCtx.font = `900 58px "Skuida", "Arial Black", Impact, sans-serif`;
+        shapeCtx.textAlign = "center";
+        shapeCtx.textBaseline = "middle";
+        shapeCtx.fillStyle = `rgb(${Math.round(255 * pulse)}, ${Math.round(212 * pulse)}, ${Math.round(138 * pulse)})`;
+        shapeCtx.shadowColor = "rgba(255, 195, 105, 0.55)";
+        shapeCtx.shadowBlur = 12;
+        shapeCtx.fillText("Love from Tel Aviv", textX, textY);
+        shapeCtx.restore();
+      }
+
+      function drawShape(t) {
+        shapeCtx.clearRect(0, 0, W, H);
+        const buckets = new Map();
+        for (let i = 0; i < N_CELLS; i++) {
+          const chIdx = charGrid[i];
+          if (chIdx === 0) continue;
+          const lum = lumGrid[i];
+          if (lum <= 0.01) continue;
+
+          const tg = clamp(tagGrid[i], 0, COLORS_RGB.length - 1);
+          const [br, bg, bb] = COLORS_RGB[tg];
+          const r = (br * lum) | 0;
+          const g = (bg * lum) | 0;
+          const b = (bb * lum) | 0;
+          const key = (r << 16) | (g << 8) | b;
+
+          let list = buckets.get(key);
+          if (!list) {
+            list = [];
+            buckets.set(key, list);
+          }
+          list.push(i);
+        }
+
+        for (const [key, list] of buckets.entries()) {
+          const r = (key >> 16) & 255;
+          const g = (key >> 8) & 255;
+          const b = key & 255;
+          shapeCtx.fillStyle = `rgb(${r},${g},${b})`;
+
+          for (let j = 0; j < list.length; j++) {
+            const i = list[j];
+            const ch = CHARS[charGrid[i]];
+            const x = cellCol[i] * CW + CW * 0.5;
+            const y = cellRow[i] * CH + CH * 0.5;
+            shapeCtx.fillText(ch, x, y);
+          }
+        }
+
+        // Render "Love from Tel Aviv" using SKUIDA font instead of ASCII
+        drawSkuidaText(t);
+      }
+
+      function renderComposite() {
+        trailCtx.save();
+        trailCtx.globalCompositeOperation = "source-over";
+        trailCtx.fillStyle = `rgba(0,0,0,${(1 - TRAIL).toFixed(3)})`;
+        trailCtx.fillRect(0, 0, W, H);
+        trailCtx.globalCompositeOperation = "lighter";
+        trailCtx.drawImage(shapeCanvas, 0, 0);
+        trailCtx.restore();
+
+        viewCtx.globalCompositeOperation = "source-over";
+        viewCtx.fillStyle = "#000";
+        viewCtx.fillRect(0, 0, W, H);
+        viewCtx.drawImage(trailCanvas, 0, 0);
+
+        bloom4Ctx.clearRect(0, 0, bloom4.width, bloom4.height);
+        bloom4Ctx.filter = "blur(2px)";
+        bloom4Ctx.drawImage(trailCanvas, 0, 0, bloom4.width, bloom4.height);
+
+        viewCtx.save();
+        viewCtx.globalCompositeOperation = "lighter";
+        viewCtx.globalAlpha = 0.75;
+        viewCtx.drawImage(bloom4, 0, 0, W, H);
+
+        bloom8Ctx.clearRect(0, 0, bloom8.width, bloom8.height);
+        bloom8Ctx.filter = "blur(4px)";
+        bloom8Ctx.drawImage(trailCanvas, 0, 0, bloom8.width, bloom8.height);
+
+        viewCtx.globalAlpha = 0.45;
+        viewCtx.drawImage(bloom8, 0, 0, W, H);
+        viewCtx.restore();
+      }
+
+      let t = 0.0;
+      let paused = false;
+      let lastMs = performance.now();
+
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space") {
+          e.preventDefault();
+          paused = !paused;
+        } else if (e.key === "r" || e.key === "R") {
+          t = 0.0;
+          resetTrail();
+        } else if (e.key === "s" || e.key === "S") {
+          const link = document.createElement("a");
+          link.download = `cake_${Math.floor(Date.now() / 1000)}.png`;
+          link.href = viewCanvas.toDataURL("image/png");
+          link.click();
+        }
+      });
+
+      function tick(nowMs) {
+        const rawDt = (nowMs - lastMs) / 1000;
+        lastMs = nowMs;
+
+        if (!paused) {
+          t += Math.min(rawDt, 1 / 15);
+          if (t > LOOP) {
+            t = 0.0;
+            resetTrail();
+          }
+        }
+
+        computeFrame(t);
+        drawShape(t);
+        renderComposite();
+        requestAnimationFrame(tick);
+      }
+
+      computeFrame(0);
+      drawShape(0);
+      renderComposite();
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>
